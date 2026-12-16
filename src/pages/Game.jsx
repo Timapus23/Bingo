@@ -69,6 +69,7 @@ export function Game({ id }) {
       const nextData = change(structuredClone(data));
       const version = await store.updateGame(id, pin, row.version, title, nextData);
       accept({ ...row, title, data: nextData, version, updated_at: new Date().toISOString() });
+      store.notify(id, { version });
       return true;
     } catch (e) {
       if (e.code === 'VERSION_CONFLICT') {
@@ -485,6 +486,7 @@ function Settings({ row, save, busy, pin, id, flash }) {
           if (!confirm(`ลบเกม "${row.title}" และคะแนนทั้งหมด? กู้คืนไม่ได้`)) return;
           try {
             await store.deleteGame(id, pin);
+            store.notify(id, { deleted: true });
             rememberPin(id, '');
             go('/');
           } catch (e) {

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
-import { isDemo } from './store.js';
+import { groupCode, isDemo, needsGroupCode } from './store.js';
+import { GroupGate } from './pages/GroupGate.jsx';
 import { Home } from './pages/Home.jsx';
 import { NewGame } from './pages/NewGame.jsx';
 import { Game } from './pages/Game.jsx';
@@ -17,12 +18,24 @@ function useHash() {
   return hash.replace(/^#/, '') || '/';
 }
 
+function useGroupCode() {
+  const [code, setCode] = useState(groupCode());
+  useEffect(() => {
+    const onChange = () => setCode(groupCode());
+    window.addEventListener('bingo-group-code', onChange);
+    return () => window.removeEventListener('bingo-group-code', onChange);
+  }, []);
+  return code;
+}
+
 export function App() {
   const path = useHash();
+  const code = useGroupCode();
   const gameMatch = path.match(/^\/g\/([^/]+)/);
 
   let page;
-  if (path === '/new') page = <NewGame />;
+  if (needsGroupCode && !code) page = <GroupGate />;
+  else if (path === '/new') page = <NewGame />;
   else if (gameMatch) page = <Game key={gameMatch[1]} id={gameMatch[1]} />;
   else page = <Home />;
 

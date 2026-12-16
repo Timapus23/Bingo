@@ -497,3 +497,16 @@ input:focus {
   max-width: calc(100% - 32px);
   text-align: center;
 }
+
+.gate {
+  max-width: 360px;
+  margin: 15vh auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-align: center;
+}
+
+.gate h1 {
+  font-size: 2rem;
+}

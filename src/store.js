@@ -3,6 +3,8 @@
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from './config.js';
 
 export const ERRORS = {
+  GROUP_CODE_WRONG: 'รหัสกลุ่มไม่ถูกต้อง',
+  GROUP_CODE_NOT_SET: 'ยังไม่ได้ตั้งรหัสกลุ่มในฐานข้อมูล (ดูวิธีใน README)',
   PIN_WRONG: 'PIN ไม่ถูกต้อง',
   PIN_LOCKED: 'ใส่ PIN ผิดหลายครั้ง ระบบล็อกไว้ 5 นาที',
   PIN_TOO_SHORT: 'PIN ต้องมีอย่างน้อย 4 ตัว',
@@ -21,6 +23,20 @@ export class StoreError extends Error {
 export const isDemo = !(SUPABASE_URL && SUPABASE_ANON_KEY);
 
 const PIN_KEY = 'bingo-pins';
+const GROUP_KEY = 'bingo-group-code';
+
+// The group code lets this browser see the group's games. Demo mode has none.
+export const needsGroupCode = !isDemo;
+
+export function groupCode() {
+  return localStorage.getItem(GROUP_KEY) || '';
+}
+
+export function setGroupCode(code) {
+  if (code) localStorage.setItem(GROUP_KEY, code);
+  else localStorage.removeItem(GROUP_KEY);
+  window.dispatchEvent(new Event('bingo-group-code'));
+}
 
 export function rememberPin(id, pin) {
   const pins = JSON.parse(localStorage.getItem(PIN_KEY) || '{}');
@@ -49,6 +65,7 @@ function supabaseStore() {
     const { data, error } = await sb.rpc(fn, args);
     if (error) {
       const known = Object.keys(ERRORS).find((code) => error.message?.includes(code));
+      if (known === 'GROUP_CODE_WRONG') setGroupCode('');
       throw new StoreError(known || 'NETWORK');
     }
     return data;
@@ -59,42 +76,57 @@ function supabaseStore() {
     return result;
   };
 
+  // Open pages learn about changes through a Realtime broadcast on the game's channel,
+  // sent by whoever saved, and then reload the game with the group code.
+  const channels = new Map();
+
+  const getGame = async (id) => {
+    const rows = await rpc('get_game', { p_code: groupCode(), p_id: id });
+    if (!rows?.length) throw new StoreError('GAME_NOT_FOUND');
+    return rows[0];
+  };
+
   return {
-    async listGames() {
-      const sb = await client();
-      const { data, error } = await sb
-        .from('games')
-        .select('id,title,data,version,created_at,updated_at')
-        .order('created_at', { ascending: false })
-        .limit(200);
-      if (error) throw new StoreError('NETWORK');
-      return data;
-    },
-    async getGame(id) {
-      const sb = await client();
-      const { data, error } = await sb.from('games').select('*').eq('id', id).maybeSingle();
-      if (error) throw new StoreError('NETWORK');
-      if (!data) throw new StoreError('GAME_NOT_FOUND');
-      return data;
-    },
+    listGames: () => rpc('list_games', { p_code: groupCode() }),
+    getGame,
+    checkGroupCode: (code) => rpc('check_group_code', { p_code: code }),
     subscribe(id, onChange) {
-      let channel;
       let closed = false;
+      let channel;
+      const reload = () =>
+        getGame(id).then(
+          (row) => !closed && onChange(row),
+          (e) => !closed && e.code === 'GAME_NOT_FOUND' && onChange(null),
+        );
+      const onVisible = () => document.visibilityState === 'visible' && reload();
+      document.addEventListener('visibilitychange', onVisible);
       client().then((sb) => {
         if (closed) return;
+        let connectedBefore = false;
         channel = sb
-          .channel(`game-${id}`)
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'games', filter: `id=eq.${id}` }, (payload) =>
-            onChange(payload.eventType === 'DELETE' ? null : payload.new),
-          )
-          .subscribe();
+          .channel(`game-${id}`, { config: { broadcast: { self: false } } })
+          .on('broadcast', { event: 'changed' }, ({ payload }) => (payload?.deleted ? onChange(null) : reload()))
+          .subscribe((status) => {
+            // After a dropped connection comes back, catch up on anything missed.
+            if (status === 'SUBSCRIBED') {
+              if (connectedBefore) reload();
+              connectedBefore = true;
+            }
+          });
+        channels.set(id, channel);
       });
       return () => {
         closed = true;
+        document.removeEventListener('visibilitychange', onVisible);
+        channels.delete(id);
         if (channel) client().then((sb) => sb.removeChannel(channel));
       };
     },
-    createGame: (title, pin, data) => rpc('create_game', { p_title: title, p_pin: pin, p_data: data }),
+    notify(id, payload = {}) {
+      channels.get(id)?.send({ type: 'broadcast', event: 'changed', payload });
+    },
+    createGame: (title, pin, data) =>
+      rpc('create_game', { p_code: groupCode(), p_title: title, p_pin: pin, p_data: data }),
     checkPin: async (id, pin) => status(await rpc('check_pin', { p_id: id, p_pin: pin })),
     async updateGame(id, pin, version, title, data) {
       const result = await rpc('update_game', { p_id: id, p_pin: pin, p_version: version, p_title: title, p_data: data });
@@ -144,6 +176,10 @@ function demoStore() {
       };
       listeners.add(fn);
       return () => listeners.delete(fn);
+    },
+    notify() {},
+    async checkGroupCode() {
+      return 'OK';
     },
     async createGame(title, pin, data) {
       if (!pin || pin.length < 4) throw new StoreError('PIN_TOO_SHORT');

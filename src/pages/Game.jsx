@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { computeGame, settle } from '../scoring.js';
+import { computeGame, isPenalty, settle } from '../scoring.js';
 import { rememberPin, savedPin, store, StoreError } from '../store.js';
 import { baht, go, newId, parseStakes, signed, signedBaht, thaiDateTime } from '../util.js';
 import { RoundEditor } from './RoundEditor.jsx';
+import { PenaltyEditor } from './PenaltyEditor.jsx';
 
 export function Game({ id }) {
   const [row, setRow] = useState(null);
@@ -10,6 +11,7 @@ export function Game({ id }) {
   const [pin, setPin] = useState('');
   const [tab, setTab] = useState('score');
   const [editing, setEditing] = useState(null); // { index } ; index === -1 for a new round
+  const [fouling, setFouling] = useState(null); // same, for a foul
   const [unlocking, setUnlocking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState('');
@@ -87,7 +89,7 @@ export function Game({ id }) {
   };
 
   const openNewRound = () => {
-    const last = data.rounds[data.rounds.length - 1];
+    const last = [...data.rounds].reverse().find((r) => !isPenalty(r));
     const active = new Set(data.players.filter((p) => p.active).map((p) => p.id));
     const players = last ? last.players.filter((pid) => active.has(pid)) : [...active];
     setEditing({
@@ -95,6 +97,12 @@ export function Game({ id }) {
       round: { id: newId(), players, stake: last?.stake ?? data.stakes[0], winners: [] },
     });
   };
+
+  const openFoul = () =>
+    setFouling({
+      index: -1,
+      entry: { id: newId(), type: 'penalty', player: '', points: data.defaultPenalty ?? data.stakes[0] ?? 1 },
+    });
 
   const share = async () => {
     const url = location.href;
@@ -110,7 +118,13 @@ export function Game({ id }) {
   };
 
   const ranked = data.players
-    .map((p) => ({ ...p, net: result.net[p.id] ?? 0, wins: result.wins[p.id] ?? 0, played: result.played[p.id] ?? 0 }))
+    .map((p) => ({
+      ...p,
+      net: result.net[p.id] ?? 0,
+      wins: result.wins[p.id] ?? 0,
+      played: result.played[p.id] ?? 0,
+      penalty: result.penalties[p.id] ?? 0,
+    }))
     .sort((a, b) => b.net - a.net || a.name.localeCompare(b.name, 'th'));
 
   const editorPlayers = (round) =>
@@ -125,7 +139,7 @@ export function Game({ id }) {
         <div class="title-block">
           <h1>{row.title}</h1>
           <span class="muted small">
-            {data.rounds.length} รอบ · 1 แต้ม = {baht(data.bahtPerPoint)}
+            {result.roundCount} รอบ · 1 แต้ม = {baht(data.bahtPerPoint)}
           </span>
         </div>
         <div class="row tight">
@@ -180,7 +194,9 @@ export function Game({ id }) {
                 <div class="grow">
                   <strong>{p.name}</strong>
                   <span class="muted small">
-                    ชนะ {p.wins} / เล่น {p.played} รอบ{p.active ? '' : ' · พักอยู่'}
+                    ชนะ {p.wins} / เล่น {p.played} รอบ
+                    {p.penalty > 0 ? ` · โดนหัก ${p.penalty}` : ''}
+                    {p.active ? '' : ' · พักอยู่'}
                   </span>
                 </div>
                 <div class="score">
@@ -197,9 +213,16 @@ export function Game({ id }) {
       )}
 
       {tab === 'rounds' && (
-        <RoundList result={result} nameOf={nameOf} canEdit={canEdit} onEdit={(index) =>
-          setEditing({ index, round: data.rounds[index] })
-        } />
+        <RoundList
+          result={result}
+          nameOf={nameOf}
+          canEdit={canEdit}
+          onEdit={(index) =>
+            isPenalty(data.rounds[index])
+              ? setFouling({ index, entry: data.rounds[index] })
+              : setEditing({ index, round: data.rounds[index] })
+          }
+        />
       )}
 
       {tab === 'pay' && <Payments data={data} result={result} nameOf={nameOf} title={row.title} flash={flash} />}
@@ -209,15 +232,20 @@ export function Game({ id }) {
       )}
 
       {canEdit && tab !== 'settings' && (
-        <button class="btn primary fab" onClick={openNewRound}>
-          + เพิ่มรอบ {data.rounds.length + 1}
-        </button>
+        <div class="fab">
+          <button class="btn foul-btn" onClick={openFoul}>
+            ⚠️ ทำผิดกติกา
+          </button>
+          <button class="btn primary grow" onClick={openNewRound}>
+            + เพิ่มรอบ {result.roundCount + 1}
+          </button>
+        </div>
       )}
 
       {editing && (
         <RoundEditor
           key={editing.round.id}
-          title={editing.index === -1 ? `รอบ ${data.rounds.length + 1}` : `แก้รอบ ${editing.index + 1}`}
+          title={editing.index === -1 ? `รอบ ${result.roundCount + 1}` : `แก้รอบ ${result.rounds[editing.index].number}`}
           initial={editing.round}
           players={editorPlayers(editing.round)}
           stakes={data.stakes}
@@ -232,19 +260,54 @@ export function Game({ id }) {
             });
             if (ok) {
               setEditing(null);
-              flash(editing.index === -1 ? `บันทึกรอบ ${data.rounds.length + 1} แล้ว` : 'แก้ไขแล้ว');
+              flash(editing.index === -1 ? `บันทึกรอบ ${result.roundCount + 1} แล้ว` : 'แก้ไขแล้ว');
             }
           }}
           onDelete={
             editing.index === -1
               ? null
               : async () => {
-                  if (!confirm(`ลบรอบ ${editing.index + 1}? คะแนนรอบหลังจากนี้จะคำนวณใหม่`)) return;
+                  if (!confirm(`ลบรอบ ${result.rounds[editing.index].number}? คะแนนรอบหลังจากนี้จะคำนวณใหม่`)) return;
                   const ok = await save((d) => {
                     d.rounds.splice(editing.index, 1);
                     return d;
                   });
                   if (ok) setEditing(null);
+                }
+          }
+        />
+      )}
+
+      {fouling && (
+        <PenaltyEditor
+          key={fouling.entry.id}
+          title={fouling.index === -1 ? 'ทำผิดกติกา' : 'แก้การหักคะแนน'}
+          initial={fouling.entry}
+          players={data.players.filter((p) => p.active || p.id === fouling.entry.player)}
+          carryIn={fouling.index === -1 ? result.carry : result.rounds[fouling.index].carryIn}
+          busy={busy}
+          onClose={() => setFouling(null)}
+          onSave={async (entry) => {
+            const ok = await save((d) => {
+              if (fouling.index === -1) d.rounds.push({ ...entry, at: new Date().toISOString() });
+              else d.rounds[fouling.index] = entry;
+              return d;
+            });
+            if (ok) {
+              setFouling(null);
+              flash(`หัก ${nameOf(entry.player)} ${entry.points} แต้ม เข้ากองกลางแล้ว เริ่มรอบใหม่ได้เลย`);
+            }
+          }}
+          onDelete={
+            fouling.index === -1
+              ? null
+              : async () => {
+                  if (!confirm('ลบการหักคะแนนนี้? คะแนนหลังจากนี้จะคำนวณใหม่')) return;
+                  const ok = await save((d) => {
+                    d.rounds.splice(fouling.index, 1);
+                    return d;
+                  });
+                  if (ok) setFouling(null);
                 }
           }
         />
@@ -262,7 +325,7 @@ export function Game({ id }) {
         />
       )}
 
-      {toast && <div class="toast">{toast}</div>}
+      {toast && !editing && !fouling && !unlocking && <div class="toast">{toast}</div>}
     </>
   );
 }
@@ -274,31 +337,49 @@ function RoundList({ result, nameOf, canEdit, onEdit }) {
       {result.rounds
         .map((r, index) => ({ r, index }))
         .reverse()
-        .map(({ r, index }) => (
-          <li key={r.round.id} class="card round-item">
-            <div class="round-top">
-              <strong>รอบ {index + 1}</strong>
-              <span class="muted small">
-                {r.joined} คน × {r.round.stake}
-                {r.carryIn > 0 ? ` + ทบ ${r.carryIn}` : ''} = {r.pot} แต้ม
-              </span>
-              {canEdit && (
-                <button class="btn small ghost" onClick={() => onEdit(index)}>
-                  แก้
-                </button>
-              )}
-            </div>
-            <div>
-              🏆 {r.round.winners.map(nameOf).join(', ')}
-              <span class="muted small">
-                {' '}
-                ได้คนละ {r.share}
-                {r.carryOut > 0 ? ` · เหลือทบ ${r.carryOut}` : ''}
-              </span>
-            </div>
-            <div class="muted small">ลง: {r.round.players.map(nameOf).join(', ')}</div>
-          </li>
-        ))}
+        .map(({ r, index }) =>
+          r.kind === 'penalty' ? (
+            <li key={r.round.id} class="card round-item foul-item">
+              <div class="round-top">
+                <strong>⚠️ ทำผิดกติกา</strong>
+                <span class="muted small">{r.afterRound > 0 ? `หลังรอบ ${r.afterRound}` : 'ก่อนรอบแรก'}</span>
+                {canEdit && (
+                  <button class="btn small ghost" onClick={() => onEdit(index)}>
+                    แก้
+                  </button>
+                )}
+              </div>
+              <div>
+                {nameOf(r.round.player)} ถูกหัก {r.round.points} แต้ม
+                <span class="muted small"> · เข้ากองกลาง รอบนั้นเริ่มใหม่</span>
+              </div>
+            </li>
+          ) : (
+            <li key={r.round.id} class="card round-item">
+              <div class="round-top">
+                <strong>รอบ {r.number}</strong>
+                <span class="muted small">
+                  {r.joined} คน × {r.round.stake}
+                  {r.carryIn > 0 ? ` + ทบ ${r.carryIn}` : ''} = {r.pot} แต้ม
+                </span>
+                {canEdit && (
+                  <button class="btn small ghost" onClick={() => onEdit(index)}>
+                    แก้
+                  </button>
+                )}
+              </div>
+              <div>
+                🏆 {r.round.winners.map(nameOf).join(', ')}
+                <span class="muted small">
+                  {' '}
+                  ได้คนละ {r.share}
+                  {r.carryOut > 0 ? ` · เหลือทบ ${r.carryOut}` : ''}
+                </span>
+              </div>
+              <div class="muted small">ลง: {r.round.players.map(nameOf).join(', ')}</div>
+            </li>
+          ),
+        )}
     </ol>
   );
 }
@@ -309,7 +390,7 @@ function Payments({ data, result, nameOf, title, flash }) {
 
   const text = [
     `สรุป ${title}`,
-    `${data.rounds.length} รอบ · 1 แต้ม = ${baht(rate)}`,
+    `${result.roundCount} รอบ · 1 แต้ม = ${baht(rate)}`,
     '',
     ...data.players
       .map((p) => ({ name: p.name, net: result.net[p.id] ?? 0 }))
@@ -371,15 +452,20 @@ function Settings({ row, save, busy, pin, id, flash }) {
   const [title, setTitle] = useState(row.title);
   const [stakesText, setStakesText] = useState(data.stakes.join(', '));
   const [rate, setRate] = useState(String(data.bahtPerPoint));
+  const [penalty, setPenalty] = useState(String(data.defaultPenalty ?? data.stakes[0] ?? 1));
   const [newName, setNewName] = useState('');
-  const played = new Set(data.rounds.flatMap((r) => r.players));
+  // Players with any round or foul keep their history, so they can only be put on a break.
+  const played = new Set(data.rounds.flatMap((r) => (isPenalty(r) ? [r.player] : r.players)));
 
   const saveBasics = async () => {
     const stakes = parseStakes(stakesText);
     const bahtPerPoint = Number(rate);
     if (!stakes.length) return flash('ใส่แต้มที่ลงเป็นจำนวนเต็มบวก เช่น 1, 2, 3');
     if (!(bahtPerPoint >= 0)) return flash('ใส่จำนวนบาทต่อแต้มให้ถูกต้อง');
-    const ok = await save((d) => ({ ...d, stakes, bahtPerPoint }), title.trim() || row.title);
+    const defaultPenalty = Number(penalty);
+    if (!Number.isInteger(defaultPenalty) || defaultPenalty <= 0)
+      return flash('ใส่แต้มที่หักเป็นจำนวนเต็มมากกว่า 0');
+    const ok = await save((d) => ({ ...d, stakes, bahtPerPoint, defaultPenalty }), title.trim() || row.title);
     if (ok) flash('บันทึกแล้ว');
   };
 
@@ -474,6 +560,18 @@ function Settings({ row, save, busy, pin, id, flash }) {
           <input type="number" min="0" step="any" value={rate} onInput={(e) => setRate(e.currentTarget.value)} />
         </label>
       </div>
+      <label class="field">
+        <span>ทำผิดกติกา หักกี่แต้ม (ค่าเริ่มต้น)</span>
+        <input
+          type="number"
+          min="1"
+          step="1"
+          inputMode="numeric"
+          value={penalty}
+          onInput={(e) => setPenalty(e.currentTarget.value)}
+        />
+        <span class="muted small">ตอนกด "ทำผิดกติกา" จะใส่ค่านี้ให้ก่อน แก้จำนวนได้ทุกครั้ง</span>
+      </label>
       <button class="btn primary block" disabled={busy} onClick={saveBasics}>
         บันทึกการตั้งค่า
       </button>

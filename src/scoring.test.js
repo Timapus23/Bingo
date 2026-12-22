@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeGame, computeRound, settle, validateRound } from './scoring.js';
+import { computeGame, computeRound, countRounds, settle, validatePenalty, validateRound } from './scoring.js';
 
 const players = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'].map((id) => ({ id, name: id, active: true }));
 const game = (rounds, extra = {}) => ({ players, stakes: [1, 2, 3], bahtPerPoint: 10, rounds, ...extra });
@@ -103,5 +103,61 @@ describe('settle', () => {
     const g = game([{ id: '1', players: ['a', 'b', 'c'], stake: 1, winners: ['a'] }], { bahtPerPoint: 0.1 });
     const s = settle(g);
     expect(s.transfers.reduce((t, x) => t + x.amount, 0)).toBeCloseTo(0.2, 10);
+  });
+});
+
+describe('fouls', () => {
+  const foul = (player, points) => ({ id: `f-${player}`, type: 'penalty', player, points });
+
+  it('takes points from the player who broke the rules only, and puts them in the pot', () => {
+    const r = computeGame(game([foul('c', 3)]));
+    expect(r.net.c).toBe(-3);
+    expect(r.net.a).toBe(0);
+    expect(r.penalties.c).toBe(3);
+    expect(r.played.c).toBe(0);
+    expect(r.carry).toBe(3);
+  });
+
+  it('gives the penalty to the winner of the replayed round', () => {
+    const r = computeGame(
+      game([foul('c', 2), { id: 'r1', players: ['a', 'b', 'c'], stake: 1, winners: ['a'] }]),
+    );
+    expect(r.rounds[1].pot).toBe(5); // 3 stakes + 2 from the foul
+    expect(r.net).toMatchObject({ a: 4, b: -1, c: -3 });
+    expect(r.carry).toBe(0);
+  });
+
+  it('adds to points already carried and keeps every point', () => {
+    const rounds = [
+      { id: '1', players: ['a', 'b', 'c'], stake: 1, winners: ['a', 'b'] }, // carries 1
+      foul('b', 4),
+      { id: '2', players: ['a', 'b', 'c', 'd'], stake: 2, winners: ['c', 'd'] },
+    ];
+    const r = computeGame(game(rounds));
+    expect(r.rounds[1]).toMatchObject({ kind: 'penalty', carryIn: 1, carryOut: 5, afterRound: 1 });
+    expect(r.rounds[2]).toMatchObject({ pot: 13, share: 6, carryOut: 1, number: 2 });
+    const total = Object.values(r.net).reduce((s, n) => s + n, 0);
+    expect(total + r.carry).toBe(0);
+  });
+
+  it('does not count a foul as a round', () => {
+    const rounds = [{ id: '1', players: ['a', 'b'], stake: 1, winners: ['a'] }, foul('b', 1)];
+    expect(computeGame(game(rounds)).roundCount).toBe(1);
+    expect(countRounds(rounds)).toBe(1);
+  });
+
+  it('settles a foul into payments', () => {
+    const s = settle(game([foul('c', 2), { id: 'r1', players: ['a', 'b', 'c'], stake: 1, winners: ['a'] }]));
+    expect(s.transfers).toEqual([
+      { from: 'c', to: 'a', amount: 30 },
+      { from: 'b', to: 'a', amount: 10 },
+    ]);
+  });
+
+  it('requires a player and a whole number of points', () => {
+    expect(validatePenalty({ player: '', points: 1 })).toMatch('ทำผิดกติกา');
+    expect(validatePenalty({ player: 'a', points: 0 })).toMatch('จำนวนเต็ม');
+    expect(validatePenalty({ player: 'a', points: 1.5 })).toMatch('จำนวนเต็ม');
+    expect(validatePenalty({ player: 'a', points: 2 })).toBeNull();
   });
 });

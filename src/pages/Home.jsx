@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { store } from '../store.js';
-import { computeGame } from '../scoring.js';
+import { computeGame, countRounds } from '../scoring.js';
 import { go, thaiDateTime } from '../util.js';
 
 export function Home() {
@@ -59,10 +59,10 @@ function GameItem({ game }) {
         <div class="game-item-main">
           <strong>{game.title}</strong>
           <span class="muted small">
-            {thaiDateTime(game.created_at)} · {data.players.length} คน · {data.rounds.length} รอบ
+            {thaiDateTime(game.created_at)} · {data.players.length} คน · {countRounds(data.rounds)} รอบ
           </span>
         </div>
-        {best && data.rounds.length > 0 && best.net > 0 && (
+        {best && countRounds(data.rounds) > 0 && best.net > 0 && (
           <span class="badge">
             🏆 {best.name} +{best.net}
           </span>

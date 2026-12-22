@@ -219,9 +219,40 @@ input:focus {
   bottom: calc(16px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   width: min(608px, calc(100% - 32px));
+  display: flex;
+  gap: 8px;
+}
+
+.fab .btn {
   padding: 14px;
   font-size: 1.05rem;
   box-shadow: 0 6px 20px rgb(0 0 0 / 0.18);
+}
+
+.foul-btn {
+  color: var(--neg);
+  border-color: var(--neg);
+}
+
+.chip.foul.on {
+  background: var(--neg);
+  border-color: var(--neg);
+  color: #fff;
+}
+
+.foul-item {
+  border-color: color-mix(in srgb, var(--neg) 45%, var(--line));
+}
+
+.stepper input {
+  text-align: center;
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
+.stepper .btn {
+  width: 52px;
+  font-size: 1.3rem;
 }
 
 .chips {

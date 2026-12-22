@@ -1,13 +1,21 @@
 // Scoring rules for one game, kept free of UI and storage so they can be tested.
 //
 // A game is { players: [{id, name, active}], stakes: [1,2,3], bahtPerPoint, rounds: [...] }
-// and each round is { id, players: [playerId], stake, winners: [playerId] }.
+// and each entry in `rounds` is either a round { id, players: [playerId], stake, winners: [playerId] }
+// or a foul { id, type: 'penalty', player: playerId, points }.
 //
 // For each round, in order:
 //   pot     = players in the round × stake + points carried over from the round before
 //   share   = floor(pot / number of winners), paid to each winner
 //   carry   = pot % number of winners, added to the next round's pot
-// A player's net score = what they won − what they put in.
+// A foul voids the round being played: nobody pays a stake for it and nobody wins.
+// The player who broke the rules loses `points`, which go into the pot for the next round.
+// A player's net score = what they won − what they put in − their penalties.
+
+export const isPenalty = (entry) => entry.type === 'penalty';
+
+// How many real rounds (not fouls) are in a list of entries.
+export const countRounds = (entries) => entries.filter((e) => !isPenalty(e)).length;
 
 export function computeRound(round, carryIn) {
   const joined = round.players.length;
@@ -25,12 +33,14 @@ export function computeGame(game) {
   const spent = {};
   const wins = {};
   const played = {};
+  const penalties = {};
   for (const p of game.players) {
     net[p.id] = 0;
     won[p.id] = 0;
     spent[p.id] = 0;
     wins[p.id] = 0;
     played[p.id] = 0;
+    penalties[p.id] = 0;
   }
   const ensure = (id) => {
     if (!(id in net)) {
@@ -39,12 +49,23 @@ export function computeGame(game) {
       spent[id] = 0;
       wins[id] = 0;
       played[id] = 0;
+      penalties[id] = 0;
     }
   };
 
   let carry = 0;
   const rounds = [];
+  let number = 0;
   for (const round of game.rounds) {
+    if (isPenalty(round)) {
+      ensure(round.player);
+      net[round.player] -= round.points;
+      penalties[round.player] += round.points;
+      rounds.push({ kind: 'penalty', round, carryIn: carry, carryOut: carry + round.points, afterRound: number });
+      carry += round.points;
+      continue;
+    }
+    number += 1;
     const r = computeRound(round, carry);
     for (const id of round.players) {
       ensure(id);
@@ -59,10 +80,10 @@ export function computeGame(game) {
       wins[id] += 1;
     }
     carry = r.carryOut;
-    rounds.push({ ...r, round });
+    rounds.push({ ...r, kind: 'round', number, round });
   }
 
-  return { net, won, spent, wins, played, rounds, carry };
+  return { net, won, spent, wins, played, penalties, rounds, carry, roundCount: number };
 }
 
 // Check a round before it is saved. Returns a Thai error message, or null when valid.
@@ -72,6 +93,12 @@ export function validateRound(round) {
   if (!round.winners.length) return 'ยังไม่ได้เลือกผู้ชนะ';
   const joined = new Set(round.players);
   if (round.winners.some((id) => !joined.has(id))) return 'ผู้ชนะต้องเป็นคนที่ลงเล่นรอบนี้';
+  return null;
+}
+
+export function validatePenalty(entry) {
+  if (!entry.player) return 'ยังไม่ได้เลือกคนที่ทำผิดกติกา';
+  if (!Number.isInteger(entry.points) || entry.points <= 0) return 'ใส่แต้มที่หักเป็นจำนวนเต็มมากกว่า 0';
   return null;
 }
 
